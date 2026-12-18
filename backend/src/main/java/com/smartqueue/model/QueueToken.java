@@ -21,6 +21,10 @@ public class QueueToken {
     @JoinColumn(name = "customer_id", nullable = false)
     private Customer customer;
 
+    @ManyToOne(fetch = FetchType.EAGER, optional = false)
+    @JoinColumn(name = "doctor_id", nullable = false)
+    private Doctor doctor;
+
     @Column(nullable = false, length = 80)
     private String serviceType;
 
@@ -100,6 +104,14 @@ public class QueueToken {
 
     public void setCustomer(Customer customer) {
         this.customer = customer;
+    }
+
+    public Doctor getDoctor() {
+        return doctor;
+    }
+
+    public void setDoctor(Doctor doctor) {
+        this.doctor = doctor;
     }
 
     public String getServiceType() {

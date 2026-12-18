@@ -7,6 +7,9 @@ import java.util.List;
  */
 public class QueueStatusResponse {
 
+    private Long doctorId;
+    private String doctorName;
+    private String specialization;
     private TokenResponse currentlyServing;
     private List<TokenResponse> waitingQueue;
     private List<TokenResponse> skippedTokens;
@@ -15,6 +18,30 @@ public class QueueStatusResponse {
     private int totalCompleted;
     private int totalSkipped;
     private int averageServiceMinutes;
+
+    public Long getDoctorId() {
+        return doctorId;
+    }
+
+    public void setDoctorId(Long doctorId) {
+        this.doctorId = doctorId;
+    }
+
+    public String getDoctorName() {
+        return doctorName;
+    }
+
+    public void setDoctorName(String doctorName) {
+        this.doctorName = doctorName;
+    }
+
+    public String getSpecialization() {
+        return specialization;
+    }
+
+    public void setSpecialization(String specialization) {
+        this.specialization = specialization;
+    }
 
     public TokenResponse getCurrentlyServing() {
         return currentlyServing;

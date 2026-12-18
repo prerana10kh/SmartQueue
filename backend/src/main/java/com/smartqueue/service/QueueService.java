@@ -1,17 +1,11 @@
 package com.smartqueue.service;
 
-import com.smartqueue.dto.QueueStatusResponse;
-import com.smartqueue.dto.TokenHistoryResponse;
-import com.smartqueue.dto.TokenRequest;
-import com.smartqueue.dto.TokenResponse;
+import com.smartqueue.dto.*;
 import com.smartqueue.exception.DuplicateTokenException;
 import com.smartqueue.exception.InvalidQueueActionException;
 import com.smartqueue.exception.ResourceNotFoundException;
 import com.smartqueue.model.*;
-import com.smartqueue.repository.CustomerRepository;
-import com.smartqueue.repository.QueueSettingRepository;
-import com.smartqueue.repository.QueueTokenRepository;
-import com.smartqueue.repository.TokenHistoryRepository;
+import com.smartqueue.repository.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,17 +16,19 @@ import java.util.List;
 import java.util.Optional;
 
 /**
- * Contains all core business logic for SmartQueue:
- * - Customer registration & duplicate active token prevention
- * - Virtual queue ordering & dynamic wait-time calculation
- * - Admin call-next, complete, and no-show (skip) workflows
- * - Smart rejoining with configurable rules and history tracking
+ * Contains all core business logic for SmartQueue with independent doctor-wise queues:
+ * - Doctor management (add doctors & list by specialization)
+ * - Customer registration & duplicate active token prevention per doctor
+ * - Independent queue ordering, token numbering & dynamic wait-time calculation per doctor
+ * - Admin call-next, complete, and no-show (skip) workflows per doctor
+ * - Smart rejoining within the same doctor's queue with full history preserved
  */
 @Service
 public class QueueService {
 
     private static final List<TokenStatus> ACTIVE_STATUSES = List.of(TokenStatus.WAITING, TokenStatus.SERVING);
 
+    private final DoctorRepository doctorRepository;
     private final CustomerRepository customerRepository;
     private final QueueTokenRepository tokenRepository;
     private final TokenHistoryRepository historyRepository;
@@ -43,6 +39,7 @@ public class QueueService {
     private final int rejoinOffsetPositions;
 
     public QueueService(
+            DoctorRepository doctorRepository,
             CustomerRepository customerRepository,
             QueueTokenRepository tokenRepository,
             TokenHistoryRepository historyRepository,
@@ -50,6 +47,7 @@ public class QueueService {
             @Value("${smartqueue.default-service-minutes:5}") int defaultServiceMinutes,
             @Value("${smartqueue.max-rejoin-attempts:2}") int maxRejoinAttempts,
             @Value("${smartqueue.rejoin-offset-positions:2}") int rejoinOffsetPositions) {
+        this.doctorRepository = doctorRepository;
         this.customerRepository = customerRepository;
         this.tokenRepository = tokenRepository;
         this.historyRepository = historyRepository;
@@ -60,67 +58,123 @@ public class QueueService {
     }
 
     /**
-     * Registers (or updates) a customer and issues a new digital queue token.
-     * Prevents issuing duplicate active tokens to the same customer.
+     * Admin action: Adds a new doctor with name and specialization.
+     */
+    @Transactional
+    public DoctorResponse addDoctor(DoctorRequest request) {
+        String cleanName = request.getName().trim();
+        String cleanSpec = request.getSpecialization().trim();
+
+        Optional<Doctor> existing = doctorRepository.findByNameIgnoreCaseAndSpecializationIgnoreCase(
+                cleanName, cleanSpec
+        );
+        if (existing.isPresent()) {
+            throw new InvalidQueueActionException(
+                    "Doctor " + cleanName + " (" + cleanSpec + ") already exists."
+            );
+        }
+
+        Doctor saved = doctorRepository.save(new Doctor(cleanName, cleanSpec));
+        return toDoctorResponse(saved);
+    }
+
+    /**
+     * Returns all distinct doctor specializations available for patient selection.
+     */
+    @Transactional(readOnly = true)
+    public List<String> getAllSpecializations() {
+        return doctorRepository.findDistinctSpecializations();
+    }
+
+    /**
+     * Returns all doctors, optionally filtered by specialization.
+     */
+    @Transactional(readOnly = true)
+    public List<DoctorResponse> getDoctors(String specialization) {
+        List<Doctor> doctors;
+        if (specialization != null && !specialization.isBlank()) {
+            doctors = doctorRepository.findBySpecializationIgnoreCaseOrderByNameAsc(specialization.trim());
+        } else {
+            doctors = doctorRepository.findAllByOrderByNameAsc();
+        }
+        return doctors.stream().map(this::toDoctorResponse).toList();
+    }
+
+    /**
+     * Registers (or updates) a customer and issues a new digital token for the selected doctor.
+     * Prevents issuing duplicate active tokens to the same customer for the same doctor.
      */
     @Transactional
     public TokenResponse registerAndGenerateToken(TokenRequest request) {
+        Doctor doctor = findDoctorOrThrow(request.getDoctorId());
         String normalizedPhone = normalizePhone(request.getPhone());
+        if (normalizedPhone.replaceAll("[^0-9]", "").length() < 7) {
+            throw new InvalidQueueActionException("Please enter a valid phone number with at least 7 digits.");
+        }
+        String cleanEmail = (request.getEmail() != null && !request.getEmail().isBlank())
+                ? request.getEmail().trim()
+                : null;
 
         Customer customer = customerRepository.findByPhone(normalizedPhone)
                 .map(existing -> {
                     existing.setName(request.getName().trim());
-                    if (request.getEmail() != null && !request.getEmail().isBlank()) {
-                        existing.setEmail(request.getEmail().trim());
+                    if (cleanEmail != null) {
+                        existing.setEmail(cleanEmail);
                     }
                     return customerRepository.save(existing);
                 })
                 .orElseGet(() -> customerRepository.save(new Customer(
                         request.getName().trim(),
                         normalizedPhone,
-                        request.getEmail() != null ? request.getEmail().trim() : null
+                        cleanEmail
                 )));
 
-        Optional<QueueToken> existingActive = tokenRepository.findFirstByCustomerAndStatusIn(customer, ACTIVE_STATUSES);
+        Optional<QueueToken> existingActive = tokenRepository.findFirstByCustomerAndDoctorAndStatusIn(
+                customer, doctor, ACTIVE_STATUSES
+        );
         if (existingActive.isPresent()) {
             QueueToken active = existingActive.get();
             throw new DuplicateTokenException(
-                    "You already have an active token (" + active.getTokenNumber() + ").",
+                    "You already have an active token (" + active.getTokenNumber() + ") for " + doctor.getName() + ".",
                     active.getTokenNumber()
             );
         }
 
-        List<QueueToken> waitingList = tokenRepository.findByStatusOrderByQueuePositionAsc(TokenStatus.WAITING);
+        List<QueueToken> waitingList = tokenRepository.findByDoctorAndStatusOrderByQueuePositionAsc(
+                doctor, TokenStatus.WAITING
+        );
         int nextPosition = waitingList.size() + 1;
 
         QueueToken token = new QueueToken();
-        token.setTokenNumber(generateNextTokenNumber());
+        token.setTokenNumber(generateNextDoctorTokenNumber(doctor));
         token.setCustomer(customer);
+        token.setDoctor(doctor);
         token.setServiceType(
                 request.getServiceType() != null && !request.getServiceType().isBlank()
                         ? request.getServiceType().trim()
-                        : "General Service"
+                        : doctor.getSpecialization()
         );
         token.setStatus(TokenStatus.WAITING);
         token.setQueuePosition(nextPosition);
         token.setRejoinCount(0);
 
         QueueToken saved = tokenRepository.save(token);
-        recalculateQueueMetrics();
+        recalculateQueueMetrics(doctor);
 
         QueueToken refreshed = tokenRepository.findById(saved.getId()).orElse(saved);
         recordHistory(
                 refreshed,
                 "CREATED",
                 TokenStatus.WAITING,
-                "Token generated for " + customer.getName() + " at queue position #" + refreshed.getQueuePosition()
+                "Token generated for " + doctor.getName() + " (" + doctor.getSpecialization()
+                        + ") at position #" + refreshed.getQueuePosition()
         );
 
         return toTokenResponse(refreshed);
     }
 
     /**
-     * Retrieves a token by its token number (e.g., SQ-001).
+     * Retrieves a token by its token number (e.g., D1-001).
      */
     @Transactional(readOnly = true)
     public TokenResponse getTokenByNumber(String tokenNumber) {
@@ -134,23 +188,54 @@ public class QueueService {
     @Transactional(readOnly = true)
     public TokenResponse getLatestTokenByPhone(String phone) {
         String normalizedPhone = normalizePhone(phone);
-        QueueToken token = tokenRepository.findFirstByCustomer_PhoneOrderByCreatedAtDesc(normalizedPhone)
+        if (normalizedPhone.isBlank()) {
+            throw new InvalidQueueActionException("Please enter a phone number.");
+        }
+        QueueToken token = tokenRepository.findFirstByCustomer_PhoneOrderByCreatedAtDescIdDesc(normalizedPhone)
                 .orElseThrow(() -> new ResourceNotFoundException("No token found for phone number: " + phone));
         return toTokenResponse(token);
     }
 
     /**
-     * Returns the complete live queue snapshot (currently serving, waiting, skipped, completed, metrics).
+     * Returns the live queue snapshot for a specific doctor (or the first available doctor if omitted).
      */
     @Transactional(readOnly = true)
-    public QueueStatusResponse getLiveQueueStatus() {
+    public QueueStatusResponse getLiveQueueStatus(Long doctorId) {
         QueueSetting setting = getOrCreateSetting();
-        List<QueueToken> servingList = tokenRepository.findByStatusOrderByQueuePositionAsc(TokenStatus.SERVING);
-        List<QueueToken> waitingList = tokenRepository.findByStatusOrderByQueuePositionAsc(TokenStatus.WAITING);
-        List<QueueToken> skippedList = tokenRepository.findByStatusOrderByUpdatedAtDesc(TokenStatus.SKIPPED);
-        List<QueueToken> completedList = tokenRepository.findByStatusOrderByUpdatedAtDesc(TokenStatus.COMPLETED);
+
+        Doctor doctor;
+        if (doctorId != null) {
+            doctor = findDoctorOrThrow(doctorId);
+        } else {
+            List<Doctor> doctors = doctorRepository.findAllByOrderByNameAsc();
+            if (doctors.isEmpty()) {
+                QueueStatusResponse empty = new QueueStatusResponse();
+                empty.setWaitingQueue(List.of());
+                empty.setSkippedTokens(List.of());
+                empty.setCompletedTokens(List.of());
+                empty.setAverageServiceMinutes(setting.getAverageServiceMinutes());
+                return empty;
+            }
+            doctor = doctors.get(0);
+        }
+
+        List<QueueToken> servingList = tokenRepository.findByDoctorAndStatusOrderByQueuePositionAsc(
+                doctor, TokenStatus.SERVING
+        );
+        List<QueueToken> waitingList = tokenRepository.findByDoctorAndStatusOrderByQueuePositionAsc(
+                doctor, TokenStatus.WAITING
+        );
+        List<QueueToken> skippedList = tokenRepository.findByDoctorAndStatusOrderByUpdatedAtDescIdDesc(
+                doctor, TokenStatus.SKIPPED
+        );
+        List<QueueToken> completedList = tokenRepository.findByDoctorAndStatusOrderByUpdatedAtDescIdDesc(
+                doctor, TokenStatus.COMPLETED
+        );
 
         QueueStatusResponse response = new QueueStatusResponse();
+        response.setDoctorId(doctor.getId());
+        response.setDoctorName(doctor.getName());
+        response.setSpecialization(doctor.getSpecialization());
         response.setCurrentlyServing(servingList.isEmpty() ? null : toTokenResponse(servingList.get(0)));
         response.setWaitingQueue(waitingList.stream().map(this::toTokenResponse).toList());
         response.setSkippedTokens(skippedList.stream().map(this::toTokenResponse).toList());
@@ -163,22 +248,30 @@ public class QueueService {
     }
 
     /**
-     * Admin action: Calls the next waiting customer into SERVING status.
-     * Ensures only one customer is served at a time.
+     * Admin action: Calls the next waiting customer specifically in the selected doctor's queue.
      */
     @Transactional
-    public TokenResponse callNextCustomer() {
-        List<QueueToken> currentlyServing = tokenRepository.findByStatusOrderByQueuePositionAsc(TokenStatus.SERVING);
+    public TokenResponse callNextCustomer(Long doctorId) {
+        Doctor doctor = findDoctorOrThrow(doctorId);
+
+        List<QueueToken> currentlyServing = tokenRepository.findByDoctorAndStatusOrderByQueuePositionAsc(
+                doctor, TokenStatus.SERVING
+        );
         if (!currentlyServing.isEmpty()) {
             QueueToken current = currentlyServing.get(0);
             throw new InvalidQueueActionException(
-                    "Token " + current.getTokenNumber() + " is currently being served. Complete or skip it first."
+                    "Token " + current.getTokenNumber() + " is currently being served by "
+                            + doctor.getName() + ". Complete or skip it first."
             );
         }
 
-        List<QueueToken> waitingList = tokenRepository.findByStatusOrderByQueuePositionAsc(TokenStatus.WAITING);
+        List<QueueToken> waitingList = tokenRepository.findByDoctorAndStatusOrderByQueuePositionAsc(
+                doctor, TokenStatus.WAITING
+        );
         if (waitingList.isEmpty()) {
-            throw new InvalidQueueActionException("No customers are currently waiting in the queue.");
+            throw new InvalidQueueActionException(
+                    "No patients are currently waiting for " + doctor.getName() + "."
+            );
         }
 
         QueueToken next = waitingList.get(0);
@@ -188,14 +281,14 @@ public class QueueService {
         next.setCalledAt(LocalDateTime.now());
         tokenRepository.save(next);
 
-        recalculateQueueMetrics();
-        recordHistory(next, "CALLED", TokenStatus.SERVING, "Called to counter for service");
+        recalculateQueueMetrics(doctor);
+        recordHistory(next, "CALLED", TokenStatus.SERVING, "Called to consultation room for " + doctor.getName());
 
         return toTokenResponse(next);
     }
 
     /**
-     * Admin action: Marks the currently serving token as COMPLETED.
+     * Admin action: Marks a SERVING token as COMPLETED and updates its doctor's queue wait times.
      */
     @Transactional
     public TokenResponse completeToken(String tokenNumber) {
@@ -212,14 +305,19 @@ public class QueueService {
         token.setCompletedAt(LocalDateTime.now());
         tokenRepository.save(token);
 
-        recalculateQueueMetrics();
-        recordHistory(token, "COMPLETED", TokenStatus.COMPLETED, "Service completed successfully");
+        recalculateQueueMetrics(token.getDoctor());
+        recordHistory(
+                token,
+                "COMPLETED",
+                TokenStatus.COMPLETED,
+                "Consultation completed with " + token.getDoctor().getName()
+        );
 
         return toTokenResponse(token);
     }
 
     /**
-     * Admin action: Marks a SERVING or WAITING customer as absent (SKIPPED).
+     * Admin action: Marks a SERVING or WAITING patient as absent (SKIPPED) in their doctor's queue.
      */
     @Transactional
     public TokenResponse skipToken(String tokenNumber) {
@@ -235,19 +333,25 @@ public class QueueService {
         token.setEstimatedWaitMinutes(0);
         tokenRepository.save(token);
 
-        recalculateQueueMetrics();
-        recordHistory(token, "SKIPPED", TokenStatus.SKIPPED, "Marked as absent / no-show by admin");
+        recalculateQueueMetrics(token.getDoctor());
+        recordHistory(
+                token,
+                "SKIPPED",
+                TokenStatus.SKIPPED,
+                "Marked as absent / no-show in " + token.getDoctor().getName() + "'s queue"
+        );
 
         return toTokenResponse(token);
     }
 
     /**
-     * Smart Rejoining: Allows a SKIPPED customer to rejoin the queue while preserving token history.
-     * Places the token at a fair offset (default: 2 positions behind front, or end of queue if shorter).
+     * Smart Rejoining: Allows a SKIPPED patient to rejoin their original doctor's queue
+     * while preserving token number and history.
      */
     @Transactional
     public TokenResponse rejoinQueue(String tokenNumber) {
         QueueToken token = findTokenOrThrow(tokenNumber);
+        Doctor doctor = token.getDoctor();
 
         if (token.getStatus() != TokenStatus.SKIPPED) {
             throw new InvalidQueueActionException(
@@ -261,22 +365,24 @@ public class QueueService {
             );
         }
 
-        Optional<QueueToken> otherActive = tokenRepository.findFirstByCustomerAndStatusIn(
-                token.getCustomer(), ACTIVE_STATUSES
+        Optional<QueueToken> otherActive = tokenRepository.findFirstByCustomerAndDoctorAndStatusIn(
+                token.getCustomer(), doctor, ACTIVE_STATUSES
         );
         if (otherActive.isPresent()) {
             throw new DuplicateTokenException(
-                    "Customer already has an active token: " + otherActive.get().getTokenNumber(),
+                    "Patient already has an active token for " + doctor.getName() + ": "
+                            + otherActive.get().getTokenNumber(),
                     otherActive.get().getTokenNumber()
             );
         }
 
         List<QueueToken> waitingList = new ArrayList<>(
-                tokenRepository.findByStatusOrderByQueuePositionAsc(TokenStatus.WAITING)
+                tokenRepository.findByDoctorAndStatusOrderByQueuePositionAsc(doctor, TokenStatus.WAITING)
         );
 
         int insertIndex = Math.min(rejoinOffsetPositions, waitingList.size());
         token.setStatus(TokenStatus.WAITING);
+        token.setCalledAt(null);
         token.setRejoinCount(token.getRejoinCount() + 1);
         waitingList.add(insertIndex, token);
 
@@ -285,30 +391,33 @@ public class QueueService {
         }
         tokenRepository.saveAll(waitingList);
 
-        recalculateQueueMetrics();
+        recalculateQueueMetrics(doctor);
 
         QueueToken refreshed = tokenRepository.findById(token.getId()).orElse(token);
         recordHistory(
                 refreshed,
                 "REJOINED",
                 TokenStatus.WAITING,
-                "Smart rejoin #" + refreshed.getRejoinCount() + " placed at position #" + refreshed.getQueuePosition()
+                "Smart rejoin #" + refreshed.getRejoinCount() + " in " + doctor.getName()
+                        + "'s queue at position #" + refreshed.getQueuePosition()
         );
 
         return toTokenResponse(refreshed);
     }
 
     /**
-     * Admin action: Updates average service duration and recalculates all waiting estimates immediately.
+     * Admin action: Updates average service duration and recalculates wait times for all doctors.
      */
     @Transactional
-    public QueueStatusResponse updateAverageServiceDuration(int minutes) {
+    public QueueStatusResponse updateAverageServiceDuration(int minutes, Long doctorId) {
         QueueSetting setting = getOrCreateSetting();
         setting.setAverageServiceMinutes(minutes);
         settingRepository.save(setting);
 
-        recalculateQueueMetrics();
-        return getLiveQueueStatus();
+        for (Doctor doctor : doctorRepository.findAll()) {
+            recalculateQueueMetrics(doctor);
+        }
+        return getLiveQueueStatus(doctorId);
     }
 
     /**
@@ -319,23 +428,27 @@ public class QueueService {
         List<TokenHistory> entries;
         if (tokenNumber != null && !tokenNumber.isBlank()) {
             QueueToken token = findTokenOrThrow(tokenNumber.trim());
-            entries = historyRepository.findByTokenOrderByEventTimeDesc(token);
+            entries = historyRepository.findByTokenOrderByEventTimeDescIdDesc(token);
         } else {
-            entries = historyRepository.findTop50ByOrderByEventTimeDesc();
+            entries = historyRepository.findTop50ByOrderByEventTimeDescIdDesc();
         }
         return entries.stream().map(this::toHistoryResponse).toList();
     }
 
     /**
      * Recomputes sequential queue positions (1..N) and dynamic estimated waiting times
-     * for all WAITING tokens whenever queue membership or service duration changes.
+     * independently for a single doctor's waiting queue.
      */
-    private void recalculateQueueMetrics() {
+    private void recalculateQueueMetrics(Doctor doctor) {
         QueueSetting setting = getOrCreateSetting();
         int avgMinutes = setting.getAverageServiceMinutes();
-        boolean hasServing = !tokenRepository.findByStatusOrderByQueuePositionAsc(TokenStatus.SERVING).isEmpty();
+        boolean hasServing = !tokenRepository.findByDoctorAndStatusOrderByQueuePositionAsc(
+                doctor, TokenStatus.SERVING
+        ).isEmpty();
 
-        List<QueueToken> waitingTokens = tokenRepository.findByStatusOrderByQueuePositionAsc(TokenStatus.WAITING);
+        List<QueueToken> waitingTokens = tokenRepository.findByDoctorAndStatusOrderByQueuePositionAsc(
+                doctor, TokenStatus.WAITING
+        );
         for (int i = 0; i < waitingTokens.size(); i++) {
             QueueToken waiting = waitingTokens.get(i);
             int position = i + 1;
@@ -353,16 +466,24 @@ public class QueueService {
                 .orElseGet(() -> settingRepository.save(new QueueSetting(defaultServiceMinutes)));
     }
 
+    private Doctor findDoctorOrThrow(Long doctorId) {
+        return doctorRepository.findById(doctorId)
+                .orElseThrow(() -> new ResourceNotFoundException("Doctor not found with id: " + doctorId));
+    }
+
     private QueueToken findTokenOrThrow(String tokenNumber) {
         return tokenRepository.findByTokenNumberIgnoreCase(tokenNumber.trim())
                 .orElseThrow(() -> new ResourceNotFoundException("Token not found: " + tokenNumber));
     }
 
-    private String generateNextTokenNumber() {
-        long nextNumber = tokenRepository.findTopByOrderByIdDesc()
-                .map(t -> t.getId() + 1)
-                .orElse(1L);
-        return String.format("SQ-%03d", nextNumber);
+    /**
+     * Generates an independent sequential token number per doctor (e.g., D1-001, D2-001).
+     */
+    private String generateNextDoctorTokenNumber(Doctor doctor) {
+        int seq = doctor.getNextTokenSequence();
+        doctor.setNextTokenSequence(seq + 1);
+        doctorRepository.save(doctor);
+        return String.format("D%d-%03d", doctor.getId(), seq);
     }
 
     private String normalizePhone(String phone) {
@@ -373,10 +494,27 @@ public class QueueService {
         historyRepository.save(new TokenHistory(token, action, statusAfter, notes));
     }
 
+    private DoctorResponse toDoctorResponse(Doctor doctor) {
+        DoctorResponse dto = new DoctorResponse();
+        dto.setId(doctor.getId());
+        dto.setName(doctor.getName());
+        dto.setSpecialization(doctor.getSpecialization());
+        dto.setWaitingCount(tokenRepository.countByDoctorAndStatus(doctor, TokenStatus.WAITING));
+
+        List<QueueToken> serving = tokenRepository.findByDoctorAndStatusOrderByQueuePositionAsc(
+                doctor, TokenStatus.SERVING
+        );
+        dto.setCurrentlyServingToken(serving.isEmpty() ? null : serving.get(0).getTokenNumber());
+        return dto;
+    }
+
     private TokenResponse toTokenResponse(QueueToken token) {
         TokenResponse dto = new TokenResponse();
         dto.setId(token.getId());
         dto.setTokenNumber(token.getTokenNumber());
+        dto.setDoctorId(token.getDoctor().getId());
+        dto.setDoctorName(token.getDoctor().getName());
+        dto.setSpecialization(token.getDoctor().getSpecialization());
         dto.setCustomerName(token.getCustomer().getName());
         dto.setPhone(token.getCustomer().getPhone());
         dto.setEmail(token.getCustomer().getEmail());
@@ -398,20 +536,28 @@ public class QueueService {
     private void applyTurnNotification(TokenResponse dto) {
         switch (dto.getStatus()) {
             case SERVING -> {
-                dto.setNotificationMessage("It's your turn now! Please proceed to the service counter.");
+                dto.setNotificationMessage(
+                        "It's your turn now! Please proceed to " + dto.getDoctorName() + "."
+                );
                 dto.setNotificationLevel("SUCCESS");
             }
             case WAITING -> {
                 int ahead = dto.getPeopleAhead();
                 if (ahead == 0) {
-                    dto.setNotificationMessage("You are next in line! Please be ready.");
+                    dto.setNotificationMessage(
+                            "You are next in line for " + dto.getDoctorName() + "! Please be ready."
+                    );
                     dto.setNotificationLevel("WARNING");
                 } else if (ahead == 1) {
-                    dto.setNotificationMessage("Your turn is approaching soon — only 1 person ahead of you.");
+                    dto.setNotificationMessage(
+                            "Your turn with " + dto.getDoctorName()
+                                    + " is approaching soon — only 1 patient ahead."
+                    );
                     dto.setNotificationLevel("WARNING");
                 } else {
                     dto.setNotificationMessage(
-                            "You are at position #" + dto.getQueuePosition() + ". Estimated wait: ~"
+                            "You are at position #" + dto.getQueuePosition() + " for "
+                                    + dto.getDoctorName() + ". Estimated wait: ~"
                                     + dto.getEstimatedWaitMinutes() + " min."
                     );
                     dto.setNotificationLevel("INFO");
@@ -419,14 +565,17 @@ public class QueueService {
             }
             case SKIPPED -> {
                 if (dto.isCanRejoin()) {
-                    dto.setNotificationMessage("You missed your turn. Use Smart Rejoin to get back into the queue.");
+                    dto.setNotificationMessage(
+                            "You missed your turn with " + dto.getDoctorName()
+                                    + ". Use Smart Rejoin to get back into the queue."
+                    );
                 } else {
                     dto.setNotificationMessage("Token skipped and maximum rejoin attempts reached.");
                 }
                 dto.setNotificationLevel("DANGER");
             }
             case COMPLETED -> {
-                dto.setNotificationMessage("Your service is complete. Thank you for visiting!");
+                dto.setNotificationMessage("Your consultation is complete. Thank you for visiting!");
                 dto.setNotificationLevel("INFO");
             }
         }
@@ -436,6 +585,8 @@ public class QueueService {
         TokenHistoryResponse dto = new TokenHistoryResponse();
         dto.setId(history.getId());
         dto.setTokenNumber(history.getToken().getTokenNumber());
+        dto.setDoctorName(history.getToken().getDoctor().getName());
+        dto.setSpecialization(history.getToken().getDoctor().getSpecialization());
         dto.setCustomerName(history.getToken().getCustomer().getName());
         dto.setAction(history.getAction());
         dto.setStatusAfter(history.getStatusAfter());
@@ -444,4 +595,3 @@ public class QueueService {
         return dto;
     }
 }
-

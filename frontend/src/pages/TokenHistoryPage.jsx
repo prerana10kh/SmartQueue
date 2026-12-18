@@ -32,6 +32,7 @@ export default function TokenHistoryPage() {
   }, []);
 
   useEffect(() => {
+    setFilterInput(initialFilter);
     loadHistory(initialFilter);
   }, [initialFilter, loadHistory]);
 
@@ -61,26 +62,35 @@ export default function TokenHistoryPage() {
             Complete audit log of token creation, calls, skips, smart rejoins, and completions.
           </p>
         </div>
+        <button
+          type="button"
+          className="btn btn-outline"
+          disabled={loading}
+          onClick={() => loadHistory(initialFilter)}
+        >
+          Refresh
+        </button>
       </div>
 
       <div className="card mb-2">
-        <form onSubmit={handleSearch} className="flex-row">
+        <form onSubmit={handleSearch} className="search-form">
           <input
             type="text"
-            className="form-input"
-            style={{ flex: 1, minWidth: '220px' }}
-            placeholder="Filter by Token Number (e.g. SQ-001) or leave blank for all recent"
+            className="form-input search-input"
+            placeholder="Filter by Token Number (e.g. D1-001) or leave blank for all recent"
             value={filterInput}
             onChange={(e) => setFilterInput(e.target.value)}
           />
-          <button type="submit" className="btn btn-primary" disabled={loading}>
-            {loading ? 'Loading...' : 'Search History'}
-          </button>
-          {filterInput && (
-            <button type="button" className="btn btn-outline" onClick={handleClear}>
-              Show All
+          <div className="flex-row">
+            <button type="submit" className="btn btn-primary" disabled={loading}>
+              {loading ? 'Loading...' : 'Search History'}
             </button>
-          )}
+            {(filterInput || initialFilter) && (
+              <button type="button" className="btn btn-outline" onClick={handleClear}>
+                Show All
+              </button>
+            )}
+          </div>
         </form>
       </div>
 
@@ -96,7 +106,8 @@ export default function TokenHistoryPage() {
                 <tr>
                   <th>Time</th>
                   <th>Token #</th>
-                  <th>Customer</th>
+                  <th>Doctor</th>
+                  <th>Patient</th>
                   <th>Event</th>
                   <th>Status After</th>
                   <th>Details</th>
@@ -110,6 +121,12 @@ export default function TokenHistoryPage() {
                     </td>
                     <td>
                       <strong>{item.tokenNumber}</strong>
+                    </td>
+                    <td>
+                      {item.doctorName}{' '}
+                      <span style={{ color: 'var(--muted)', fontSize: '0.82rem' }}>
+                        ({item.specialization})
+                      </span>
                     </td>
                     <td>{item.customerName}</td>
                     <td>

@@ -2,13 +2,17 @@ package com.smartqueue.dto;
 
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 /**
- * Request body for registering a customer and generating a new digital token.
+ * Request body for registering a customer and generating a new digital token for a selected doctor.
  */
 public class TokenRequest {
+
+    @NotNull(message = "Please select a doctor")
+    private Long doctorId;
 
     @NotBlank(message = "Customer name is required")
     @Size(min = 2, max = 100, message = "Name must be between 2 and 100 characters")
@@ -24,6 +28,14 @@ public class TokenRequest {
 
     @Size(max = 80, message = "Service type must be at most 80 characters")
     private String serviceType;
+
+    public Long getDoctorId() {
+        return doctorId;
+    }
+
+    public void setDoctorId(Long doctorId) {
+        this.doctorId = doctorId;
+    }
 
     public String getName() {
         return name;

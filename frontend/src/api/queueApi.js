@@ -20,7 +20,17 @@ async function request(path, options = {}) {
 }
 
 export const queueApi = {
-  // Customer & Public endpoints
+  // Doctor & Specialization endpoints
+  getSpecializations: () => request('/queue/specializations'),
+
+  getDoctors: (specialization = '') =>
+    request(
+      specialization
+        ? `/queue/doctors?specialization=${encodeURIComponent(specialization)}`
+        : '/queue/doctors'
+    ),
+
+  // Patient & Public Queue endpoints
   generateToken: (payload) =>
     request('/queue/tokens', {
       method: 'POST',
@@ -38,7 +48,8 @@ export const queueApi = {
       method: 'POST',
     }),
 
-  getLiveStatus: () => request('/queue/status'),
+  getLiveStatus: (doctorId) =>
+    request(doctorId ? `/queue/status?doctorId=${encodeURIComponent(doctorId)}` : '/queue/status'),
 
   getHistory: (tokenNumber = '') =>
     request(
@@ -48,10 +59,21 @@ export const queueApi = {
     ),
 
   // Admin endpoints
-  getAdminDashboard: () => request('/admin/dashboard'),
+  addDoctor: (payload) =>
+    request('/admin/doctors', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
-  callNextCustomer: () =>
-    request('/admin/call-next', {
+  getAdminDoctors: () => request('/admin/doctors'),
+
+  getAdminDashboard: (doctorId) =>
+    request(
+      doctorId ? `/admin/dashboard?doctorId=${encodeURIComponent(doctorId)}` : '/admin/dashboard'
+    ),
+
+  callNextCustomer: (doctorId) =>
+    request(`/admin/call-next?doctorId=${encodeURIComponent(doctorId)}`, {
       method: 'POST',
     }),
 
@@ -65,10 +87,14 @@ export const queueApi = {
       method: 'POST',
     }),
 
-  updateServiceDuration: (averageServiceMinutes) =>
-    request('/admin/settings/service-duration', {
-      method: 'PUT',
-      body: JSON.stringify({ averageServiceMinutes }),
-    }),
+  updateServiceDuration: (averageServiceMinutes, doctorId) =>
+    request(
+      doctorId
+        ? `/admin/settings/service-duration?doctorId=${encodeURIComponent(doctorId)}`
+        : '/admin/settings/service-duration',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ averageServiceMinutes }),
+      }
+    ),
 };
-

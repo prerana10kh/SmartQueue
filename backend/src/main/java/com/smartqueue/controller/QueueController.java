@@ -1,9 +1,6 @@
 package com.smartqueue.controller;
 
-import com.smartqueue.dto.QueueStatusResponse;
-import com.smartqueue.dto.TokenHistoryResponse;
-import com.smartqueue.dto.TokenRequest;
-import com.smartqueue.dto.TokenResponse;
+import com.smartqueue.dto.*;
 import com.smartqueue.service.QueueService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -13,7 +10,7 @@ import org.springframework.web.bind.annotation.*;
 import java.util.List;
 
 /**
- * REST endpoints for customer and public queue operations.
+ * REST endpoints for patient and public doctor-wise queue operations.
  */
 @RestController
 @RequestMapping("/api/queue")
@@ -26,7 +23,24 @@ public class QueueController {
     }
 
     /**
-     * Registers a customer and generates a unique virtual queue token.
+     * Lists all distinct specializations available for patients to choose from.
+     */
+    @GetMapping("/specializations")
+    public ResponseEntity<List<String>> getSpecializations() {
+        return ResponseEntity.ok(queueService.getAllSpecializations());
+    }
+
+    /**
+     * Lists doctors, optionally filtered by specialization.
+     */
+    @GetMapping("/doctors")
+    public ResponseEntity<List<DoctorResponse>> getDoctors(
+            @RequestParam(required = false) String specialization) {
+        return ResponseEntity.ok(queueService.getDoctors(specialization));
+    }
+
+    /**
+     * Registers a patient and generates a unique virtual queue token for the selected doctor.
      */
     @PostMapping("/tokens")
     public ResponseEntity<TokenResponse> generateToken(@Valid @RequestBody TokenRequest request) {
@@ -35,7 +49,7 @@ public class QueueController {
     }
 
     /**
-     * Fetches live details for a specific token by token number (e.g., SQ-001).
+     * Fetches live details for a specific token by token number (e.g., D1-001).
      */
     @GetMapping("/tokens/{tokenNumber}")
     public ResponseEntity<TokenResponse> getToken(@PathVariable String tokenNumber) {
@@ -43,7 +57,7 @@ public class QueueController {
     }
 
     /**
-     * Looks up the most recent token for a customer by phone number.
+     * Looks up the most recent token for a patient by phone number.
      */
     @GetMapping("/tokens/by-phone")
     public ResponseEntity<TokenResponse> getTokenByPhone(@RequestParam String phone) {
@@ -51,7 +65,7 @@ public class QueueController {
     }
 
     /**
-     * Requests a Smart Rejoin for a customer whose token was marked SKIPPED.
+     * Requests a Smart Rejoin for a patient whose token was marked SKIPPED.
      */
     @PostMapping("/tokens/{tokenNumber}/rejoin")
     public ResponseEntity<TokenResponse> rejoinQueue(@PathVariable String tokenNumber) {
@@ -59,11 +73,12 @@ public class QueueController {
     }
 
     /**
-     * Returns the live queue status: currently serving token, waiting list, and ETA metrics.
+     * Returns the live queue status for a specific doctor (or first doctor if omitted).
      */
     @GetMapping("/status")
-    public ResponseEntity<QueueStatusResponse> getLiveStatus() {
-        return ResponseEntity.ok(queueService.getLiveQueueStatus());
+    public ResponseEntity<QueueStatusResponse> getLiveStatus(
+            @RequestParam(required = false) Long doctorId) {
+        return ResponseEntity.ok(queueService.getLiveQueueStatus(doctorId));
     }
 
     /**
@@ -75,4 +90,3 @@ public class QueueController {
         return ResponseEntity.ok(queueService.getTokenHistory(tokenNumber));
     }
 }
-

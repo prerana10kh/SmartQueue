@@ -10,6 +10,9 @@ public class TokenResponse {
 
     private Long id;
     private String tokenNumber;
+    private Long doctorId;
+    private String doctorName;
+    private String specialization;
     private String customerName;
     private String phone;
     private String email;
@@ -40,6 +43,30 @@ public class TokenResponse {
 
     public void setTokenNumber(String tokenNumber) {
         this.tokenNumber = tokenNumber;
+    }
+
+    public Long getDoctorId() {
+        return doctorId;
+    }
+
+    public void setDoctorId(Long doctorId) {
+        this.doctorId = doctorId;
+    }
+
+    public String getDoctorName() {
+        return doctorName;
+    }
+
+    public void setDoctorName(String doctorName) {
+        this.doctorName = doctorName;
+    }
+
+    public String getSpecialization() {
+        return specialization;
+    }
+
+    public void setSpecialization(String specialization) {
+        this.specialization = specialization;
     }
 
     public String getCustomerName() {

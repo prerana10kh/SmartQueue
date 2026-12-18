@@ -10,6 +10,8 @@ public class TokenHistoryResponse {
 
     private Long id;
     private String tokenNumber;
+    private String doctorName;
+    private String specialization;
     private String customerName;
     private String action;
     private TokenStatus statusAfter;
@@ -30,6 +32,22 @@ public class TokenHistoryResponse {
 
     public void setTokenNumber(String tokenNumber) {
         this.tokenNumber = tokenNumber;
+    }
+
+    public String getDoctorName() {
+        return doctorName;
+    }
+
+    public void setDoctorName(String doctorName) {
+        this.doctorName = doctorName;
+    }
+
+    public String getSpecialization() {
+        return specialization;
+    }
+
+    public void setSpecialization(String specialization) {
+        this.specialization = specialization;
     }
 
     public String getCustomerName() {

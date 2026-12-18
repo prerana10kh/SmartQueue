@@ -10,9 +10,9 @@ import TurnNotificationBanner from '../components/TurnNotificationBanner';
  * turn notifications, and request Smart Rejoin if their turn was skipped.
  */
 export default function CustomerDashboard() {
-  const [searchParams] = useSearchParams();
-  const initialToken =
-    searchParams.get('token') || localStorage.getItem('smartqueue_active_token') || '';
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlToken = searchParams.get('token') || '';
+  const initialToken = urlToken || localStorage.getItem('smartqueue_active_token') || '';
 
   const [lookupInput, setLookupInput] = useState(initialToken);
   const [lookupMode, setLookupMode] = useState('token'); // 'token' or 'phone'
@@ -22,48 +22,76 @@ export default function CustomerDashboard() {
   const [error, setError] = useState(null);
   const [actionMessage, setActionMessage] = useState(null);
 
-  const fetchToken = useCallback(async (query, mode = 'token', silent = false) => {
-    if (!query || !query.trim()) return;
-    if (!silent) setLoading(true);
-    setError(null);
+  const fetchToken = useCallback(
+    async (query, mode = 'token', { silent = false, fromStorage = false, syncUrl = false } = {}) => {
+      if (!query || !query.trim()) return;
+      if (!silent) setLoading(true);
+      if (!silent) setError(null);
 
-    try {
-      const data =
-        mode === 'phone'
-          ? await queueApi.getTokenByPhone(query.trim())
-          : await queueApi.getTokenByNumber(query.trim());
-      setToken(data);
-      localStorage.setItem('smartqueue_active_token', data.tokenNumber);
-    } catch (err) {
-      if (!silent) {
-        setToken(null);
-        setError(err.message);
+      try {
+        const data =
+          mode === 'phone'
+            ? await queueApi.getTokenByPhone(query.trim())
+            : await queueApi.getTokenByNumber(query.trim());
+        setToken(data);
+        setError(null);
+        localStorage.setItem('smartqueue_active_token', data.tokenNumber);
+        if (syncUrl) {
+          setSearchParams({ token: data.tokenNumber }, { replace: true });
+        }
+      } catch (err) {
+        if (fromStorage && err.status === 404) {
+          localStorage.removeItem('smartqueue_active_token');
+          setToken(null);
+          setLookupInput('');
+        } else if (!silent) {
+          setToken(null);
+          setError(err.message);
+        }
+      } finally {
+        if (!silent) setLoading(false);
       }
-    } finally {
-      if (!silent) setLoading(false);
-    }
-  }, []);
+    },
+    [setSearchParams]
+  );
 
   useEffect(() => {
-    if (initialToken) {
-      fetchToken(initialToken, 'token');
+    if (urlToken) {
+      setLookupMode('token');
+      setLookupInput(urlToken);
+      setActionMessage(null);
+      fetchToken(urlToken, 'token');
+    } else {
+      const stored = localStorage.getItem('smartqueue_active_token') || '';
+      if (stored) {
+        setLookupMode('token');
+        setLookupInput(stored);
+        fetchToken(stored, 'token', { fromStorage: true });
+      }
     }
-  }, [initialToken, fetchToken]);
+  }, [urlToken, fetchToken]);
+
+  const activeTokenNumber = token?.tokenNumber;
+  const activeTokenStatus = token?.status;
 
   // Auto-refresh active/skipped token every 5 seconds for real-time turn notifications
   useEffect(() => {
-    if (!token || token.status === 'COMPLETED') return;
+    if (!activeTokenNumber || activeTokenStatus === 'COMPLETED') return;
 
     const timer = setInterval(() => {
-      fetchToken(token.tokenNumber, 'token', true);
+      fetchToken(activeTokenNumber, 'token', { silent: true });
     }, 5000);
     return () => clearInterval(timer);
-  }, [token, fetchToken]);
+  }, [activeTokenNumber, activeTokenStatus, fetchToken]);
 
   const handleLookup = (e) => {
     e.preventDefault();
     setActionMessage(null);
-    fetchToken(lookupInput, lookupMode);
+    if (!lookupInput.trim()) {
+      setError('Please enter a token number or phone number.');
+      return;
+    }
+    fetchToken(lookupInput, lookupMode, { syncUrl: true });
   };
 
   const handleSmartRejoin = async () => {
@@ -101,10 +129,10 @@ export default function CustomerDashboard() {
 
       {/* Token Lookup Bar */}
       <div className="card mb-2">
-        <form onSubmit={handleLookup} className="flex-row">
+        <form onSubmit={handleLookup} className="lookup-form">
           <select
-            className="form-select"
-            style={{ width: '175px' }}
+            className="form-select lookup-select"
+            aria-label="Lookup mode"
             value={lookupMode}
             onChange={(e) => setLookupMode(e.target.value)}
           >
@@ -114,16 +142,15 @@ export default function CustomerDashboard() {
 
           <input
             type="text"
-            className="form-input"
-            style={{ flex: 1, minWidth: '200px' }}
+            className="form-input lookup-input"
             placeholder={
-              lookupMode === 'token' ? 'Enter token e.g. SQ-001' : 'Enter phone e.g. 9876543210'
+              lookupMode === 'token' ? 'Enter token e.g. D1-001' : 'Enter phone e.g. 9876543210'
             }
             value={lookupInput}
             onChange={(e) => setLookupInput(e.target.value)}
           />
 
-          <button type="submit" className="btn btn-primary" disabled={loading}>
+          <button type="submit" className="btn btn-primary lookup-btn" disabled={loading}>
             {loading ? 'Searching...' : 'Track Token'}
           </button>
         </form>
@@ -139,11 +166,13 @@ export default function CustomerDashboard() {
           <div className="grid-2">
             <div className="card">
               <div className="token-spotlight">
-                <div style={{ fontSize: '0.85rem', opacity: 0.9 }}>TOKEN NUMBER</div>
+                <div style={{ fontSize: '0.85rem', opacity: 0.9 }}>
+                  {token.doctorName} &bull; {token.specialization}
+                </div>
                 <div className="token-spotlight-number">{token.tokenNumber}</div>
                 <StatusBadge status={token.status} />
                 <div className="mt-2" style={{ fontSize: '0.95rem', opacity: 0.95 }}>
-                  {token.customerName} &bull; {token.serviceType}
+                  Patient: {token.customerName}
                 </div>
               </div>
 

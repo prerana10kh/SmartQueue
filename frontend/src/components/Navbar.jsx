@@ -1,31 +1,70 @@
+import { useState } from 'react';
 import { NavLink } from 'react-router-dom';
 
 /**
- * Top navigation bar linking all five SmartQueue views.
+ * Top navigation bar linking all five SmartQueue views with responsive mobile drawer.
  */
 export default function Navbar() {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const closeMenu = () => setMenuOpen(false);
+
   return (
     <header className="navbar">
       <div className="navbar-inner">
-        <NavLink to="/" className="brand">
-          <span className="brand-badge">SQ</span>
-          <span>SmartQueue</span>
-        </NavLink>
+        <div className="navbar-top">
+          <NavLink to="/" className="brand" onClick={closeMenu}>
+            <span className="brand-badge">SQ</span>
+            <span>SmartQueue</span>
+          </NavLink>
 
-        <nav className="nav-links">
-          <NavLink to="/" end className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+          <button
+            type="button"
+            className="nav-toggle"
+            aria-label="Toggle navigation menu"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((prev) => !prev)}
+          >
+            <span className="nav-toggle-bar" />
+            <span className="nav-toggle-bar" />
+            <span className="nav-toggle-bar" />
+          </button>
+        </div>
+
+        <nav className={`nav-links ${menuOpen ? 'open' : ''}`}>
+          <NavLink
+            to="/"
+            end
+            onClick={closeMenu}
+            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
+          >
             Customer Dashboard
           </NavLink>
-          <NavLink to="/generate" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+          <NavLink
+            to="/generate"
+            onClick={closeMenu}
+            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
+          >
             Get Token
           </NavLink>
-          <NavLink to="/live" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+          <NavLink
+            to="/live"
+            onClick={closeMenu}
+            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
+          >
             Live Queue
           </NavLink>
-          <NavLink to="/admin" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+          <NavLink
+            to="/admin"
+            onClick={closeMenu}
+            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
+          >
             Admin Dashboard
           </NavLink>
-          <NavLink to="/history" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+          <NavLink
+            to="/history"
+            onClick={closeMenu}
+            className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}
+          >
             Token History
           </NavLink>
         </nav>

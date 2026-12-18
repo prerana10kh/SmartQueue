@@ -11,8 +11,8 @@ import java.util.List;
  */
 public interface TokenHistoryRepository extends JpaRepository<TokenHistory, Long> {
 
-    List<TokenHistory> findByTokenOrderByEventTimeDesc(QueueToken token);
+    List<TokenHistory> findByTokenOrderByEventTimeDescIdDesc(QueueToken token);
 
-    List<TokenHistory> findTop50ByOrderByEventTimeDesc();
+    List<TokenHistory> findTop50ByOrderByEventTimeDescIdDesc();
 }
 

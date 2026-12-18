@@ -4,6 +4,14 @@
 CREATE DATABASE IF NOT EXISTS smartqueue_db;
 USE smartqueue_db;
 
+CREATE TABLE IF NOT EXISTS doctors (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    specialization VARCHAR(100) NOT NULL,
+    next_token_sequence INT NOT NULL DEFAULT 1,
+    created_at DATETIME NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS customers (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     name VARCHAR(100) NOT NULL,
@@ -16,6 +24,7 @@ CREATE TABLE IF NOT EXISTS queue_tokens (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     token_number VARCHAR(20) NOT NULL UNIQUE,
     customer_id BIGINT NOT NULL,
+    doctor_id BIGINT NOT NULL,
     service_type VARCHAR(80) NOT NULL,
     status VARCHAR(20) NOT NULL,
     queue_position INT NULL,
@@ -25,7 +34,8 @@ CREATE TABLE IF NOT EXISTS queue_tokens (
     called_at DATETIME NULL,
     completed_at DATETIME NULL,
     updated_at DATETIME NOT NULL,
-    CONSTRAINT fk_token_customer FOREIGN KEY (customer_id) REFERENCES customers(id)
+    CONSTRAINT fk_token_customer FOREIGN KEY (customer_id) REFERENCES customers(id),
+    CONSTRAINT fk_token_doctor FOREIGN KEY (doctor_id) REFERENCES doctors(id)
 );
 
 CREATE TABLE IF NOT EXISTS token_history (
@@ -43,4 +53,3 @@ CREATE TABLE IF NOT EXISTS queue_settings (
     average_service_minutes INT NOT NULL DEFAULT 5,
     updated_at DATETIME NOT NULL
 );
-
